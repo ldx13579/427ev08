@@ -1,9 +1,12 @@
 import gym
 from gym import spaces
 import numpy as np
-from typing import Tuple, Dict, Optional
+from typing import Tuple, Dict, Optional, List
 from dataclasses import dataclass
-from config import Config
+from enum import Enum
+import random
+
+from config import Config, WeatherCondition, RoadCondition
 
 
 @dataclass
@@ -19,16 +22,46 @@ class Vehicle:
     half_width: float = Config.CAR_HALF_WIDTH
 
 
+@dataclass
+class TrafficLight:
+    phase: int
+    phase_timer: int
+    position: float
+
+
+@dataclass
+class ConstructionZone:
+    start_x: float
+    end_x: float
+    blocked_lane: int
+    speed_limit: float
+
+
+@dataclass
+class EnvContext:
+    weather: WeatherCondition
+    road_condition: RoadCondition
+    friction_coeff: float
+    visibility_factor: float
+    traffic_density: float
+    has_intersection: bool = False
+    has_construction: bool = False
+
+
 class AutonomousDrivingEnv(gym.Env):
     metadata = {'render.modes': ['human']}
     
-    def __init__(self, scenario: str = 'lane_keep'):
+    def __init__(self, 
+                 scenario: str = 'lane_keep',
+                 weather: WeatherCondition = WeatherCondition.CLEAR,
+                 road_condition: RoadCondition = RoadCondition.NORMAL,
+                 context: Optional[EnvContext] = None):
         super().__init__()
         
         self.scenario = scenario
         self.num_lanes = 3
         self.lane_width = Config.LANE_WIDTH
-        self.road_length = 1000.0
+        self.road_length = 2000.0
         
         self.action_space = spaces.Discrete(Config.ACTION_DIM)
         
@@ -39,17 +72,59 @@ class AutonomousDrivingEnv(gym.Env):
             dtype=np.float32
         )
         
+        if context is None:
+            self.context = EnvContext(
+                weather=weather,
+                road_condition=road_condition,
+                friction_coeff=Config.FRICTION_COEFFICIENT[weather],
+                visibility_factor=Config.VISIBILITY_FACTOR[weather],
+                traffic_density=1.0
+            )
+        else:
+            self.context = context
+        
         self.ego_vehicle: Optional[Vehicle] = None
-        self.other_vehicles: list = []
+        self.other_vehicles: List[Vehicle] = []
+        self.traffic_lights: List[TrafficLight] = []
+        self.construction_zones: List[ConstructionZone] = []
+        
         self.current_step = 0
         self.max_steps = Config.MAX_STEPS
         
         self.lane_change_cooldown = 0
         self.lane_change_delay = 10
+        
+        self.intersection_passed = False
+        self.overtake_complete = False
+    
+    def _get_context_features(self) -> np.ndarray:
+        weather_encoding = {
+            WeatherCondition.CLEAR: 0.0,
+            WeatherCondition.RAINY: 0.5,
+            WeatherCondition.SNOWY: 1.0
+        }
+        
+        road_encoding = {
+            RoadCondition.NORMAL: 0.0,
+            RoadCondition.CONSTRUCTION: 1.0
+        }
+        
+        context_features = np.array([
+            weather_encoding[self.context.weather],
+            road_encoding[self.context.road_condition],
+            self.context.friction_coeff / Config.NORMALIZE_FRICTION_MAX,
+            self.context.visibility_factor / Config.NORMALIZE_VISIBILITY_MAX,
+            1.0 if self.context.has_intersection else 0.0,
+            1.0 if self.context.has_construction else 0.0,
+        ], dtype=np.float32)
+        
+        return context_features
     
     def _get_observation(self) -> np.ndarray:
         if self.ego_vehicle is None:
-            return np.zeros(Config.STATE_DIM, dtype=np.float32)
+            base_state = np.zeros(Config.BASE_STATE_DIM, dtype=np.float32)
+            context_features = self._get_context_features()
+            return np.concatenate([base_state, context_features])
         
         ego_lane_center = self._get_lane_center(self.ego_vehicle.lane)
         lane_offset = self.ego_vehicle.y - ego_lane_center
@@ -63,16 +138,19 @@ class AutonomousDrivingEnv(gym.Env):
         distance_behind = closest_vehicle_behind[0] if closest_vehicle_behind else 100.0
         speed_diff_behind = closest_vehicle_behind[1] if closest_vehicle_behind else 0.0
         
+        effective_distance_ahead = distance_ahead * self.context.visibility_factor
+        effective_distance_behind = distance_behind * self.context.visibility_factor
+        
         norm_vx = self.ego_vehicle.vx / Config.NORMALIZE_SPEED_MAX
         norm_vy = self.ego_vehicle.vy / Config.NORMALIZE_SPEED_MAX
         norm_lane_offset = lane_offset / Config.NORMALIZE_LANE_OFFSET_MAX
         norm_lane = self.ego_vehicle.lane / Config.NORMALIZE_LANE_MAX
-        norm_distance_ahead = distance_ahead / Config.NORMALIZE_DISTANCE_MAX
+        norm_distance_ahead = effective_distance_ahead / Config.NORMALIZE_DISTANCE_MAX
         norm_speed_diff_ahead = speed_diff_ahead / Config.NORMALIZE_SPEED_MAX
-        norm_distance_behind = distance_behind / Config.NORMALIZE_DISTANCE_MAX
+        norm_distance_behind = effective_distance_behind / Config.NORMALIZE_DISTANCE_MAX
         norm_speed_diff_behind = speed_diff_behind / Config.NORMALIZE_SPEED_MAX
         
-        state = np.array([
+        base_state = np.array([
             norm_vx,
             norm_vy,
             norm_lane_offset,
@@ -83,6 +161,9 @@ class AutonomousDrivingEnv(gym.Env):
             norm_speed_diff_behind,
         ], dtype=np.float32)
         
+        context_features = self._get_context_features()
+        
+        state = np.concatenate([base_state, context_features])
         state = np.clip(state, -1.0, 1.0)
         
         return state
@@ -143,6 +224,58 @@ class AutonomousDrivingEnv(gym.Env):
         return (self.ego_vehicle.y < left_bound or 
                 self.ego_vehicle.y > right_bound)
     
+    def _check_traffic_light_violation(self) -> bool:
+        if self.ego_vehicle is None:
+            return False
+        
+        for tl in self.traffic_lights:
+            if self.ego_vehicle.x > tl.position - 10 and self.ego_vehicle.x < tl.position + 10:
+                if tl.phase == Config.INTERSECTION_RED_PHASE:
+                    return True
+                elif tl.phase == Config.INTERSECTION_YELLOW_PHASE:
+                    if self.ego_vehicle.vx > 10:
+                        return True
+        
+        return False
+    
+    def _check_in_construction_zone(self) -> bool:
+        if self.ego_vehicle is None:
+            return False
+        
+        for zone in self.construction_zones:
+            if (self.ego_vehicle.x >= zone.start_x and 
+                self.ego_vehicle.x <= zone.end_x and
+                self.ego_vehicle.lane == zone.blocked_lane):
+                return True
+        
+        return False
+    
+    def _calculate_collision_risk(self) -> float:
+        if self.ego_vehicle is None:
+            return 0.0
+        
+        risk = 0.0
+        
+        for vehicle in self.other_vehicles:
+            dx = vehicle.x - self.ego_vehicle.x
+            dy = vehicle.y - self.ego_vehicle.y
+            
+            longitudinal_risk = 1.0 - min(1.0, abs(dx) / 50.0)
+            lateral_risk = 1.0 - min(1.0, abs(dy) / (self.lane_width * 2))
+            
+            if dx > 0 and vehicle.lane == self.ego_vehicle.lane:
+                relative_speed = self.ego_vehicle.vx - vehicle.vx
+                if relative_speed > 0:
+                    time_to_collision = dx / max(1.0, relative_speed)
+                    if time_to_collision < 3.0:
+                        risk += (3.0 - time_to_collision) / 3.0
+            
+            risk += (longitudinal_risk + lateral_risk) * 0.1
+        
+        risk = min(1.0, risk)
+        
+        return risk
+    
     def _execute_action(self, action: int):
         if self.ego_vehicle is None:
             return
@@ -168,12 +301,29 @@ class AutonomousDrivingEnv(gym.Env):
                 lane_change = -1
                 self.lane_change_cooldown = self.lane_change_delay
         
-        self.ego_vehicle.vx += acceleration * 2.0
-        self.ego_vehicle.vx = np.clip(self.ego_vehicle.vx, 0.0, 30.0)
+        effective_acceleration = acceleration * self.context.friction_coeff
+        
+        self.ego_vehicle.vx += effective_acceleration * 2.0
+        
+        speed_limit = 30.0
+        for zone in self.construction_zones:
+            if (self.ego_vehicle.x >= zone.start_x - 20 and 
+                self.ego_vehicle.x <= zone.end_x + 20):
+                speed_limit = min(speed_limit, zone.speed_limit)
+        
+        self.ego_vehicle.vx = np.clip(self.ego_vehicle.vx, 0.0, speed_limit)
         
         if lane_change != 0:
             new_lane = self.ego_vehicle.lane + lane_change
-            if 0 <= new_lane < self.num_lanes:
+            lane_blocked = False
+            for zone in self.construction_zones:
+                if (self.ego_vehicle.x >= zone.start_x - 50 and 
+                    self.ego_vehicle.x <= zone.end_x + 50 and
+                    new_lane == zone.blocked_lane):
+                    lane_blocked = True
+                    break
+            
+            if 0 <= new_lane < self.num_lanes and not lane_blocked:
                 self.ego_vehicle.lane = new_lane
                 self.ego_vehicle.y = self._get_lane_center(new_lane)
         
@@ -187,11 +337,21 @@ class AutonomousDrivingEnv(gym.Env):
     def _update_other_vehicles(self):
         dt = 0.1
         for vehicle in self.other_vehicles:
-            vehicle.x += vehicle.vx * dt
+            weather_multiplier = Config.WEATHER_FRACTION_MULTIPLIER[self.context.weather]
+            vehicle.x += vehicle.vx * weather_multiplier * dt
             
-            if vehicle.x < self.ego_vehicle.x - 50 or vehicle.x > self.ego_vehicle.x + 200:
-                vehicle.x = self.ego_vehicle.x + 100 + np.random.uniform(0, 100)
+            if vehicle.x < self.ego_vehicle.x - 100 or vehicle.x > self.ego_vehicle.x + 300:
+                vehicle.x = self.ego_vehicle.x + 150 + np.random.uniform(0, 150)
+                vehicle.lane = np.random.randint(0, self.num_lanes)
+                vehicle.y = self._get_lane_center(vehicle.lane)
                 vehicle.vx = np.random.uniform(15, 25)
+    
+    def _update_traffic_lights(self):
+        for tl in self.traffic_lights:
+            tl.phase_timer += 1
+            if tl.phase_timer >= Config.INTERSECTION_PHASE_DURATION:
+                tl.phase_timer = 0
+                tl.phase = (tl.phase + 1) % 3
     
     def _calculate_reward(self) -> Tuple[float, Dict]:
         reward = 0.0
@@ -204,23 +364,46 @@ class AutonomousDrivingEnv(gym.Env):
             if self._check_collision(self.ego_vehicle, vehicle):
                 reward += Config.COLLISION_PENALTY
                 info['collision'] = True
+                info['collision_risk'] = self._calculate_collision_risk()
                 return reward, info
         
         if self._check_off_road():
             reward += Config.OFF_ROAD_PENALTY
             info['off_road'] = True
+            info['collision_risk'] = 0.0
             return reward, info
+        
+        if self._check_traffic_light_violation():
+            reward += Config.TRAFFIC_LIGHT_VIOLATION_PENALTY
+            info['traffic_light_violation'] = True
+        else:
+            info['traffic_light_violation'] = False
+        
+        if self._check_in_construction_zone():
+            reward += Config.OFF_ROAD_PENALTY * 0.5
+            info['in_construction_zone'] = True
+        else:
+            info['in_construction_zone'] = False
         
         lane_center = self._get_lane_center(self.ego_vehicle.lane)
         lane_deviation = abs(self.ego_vehicle.y - lane_center)
-        reward += Config.LANE_KEEP_REWARD * (1 - lane_deviation / (self.lane_width / 2))
+        lane_keeping_score = 1 - lane_deviation / (self.lane_width / 2)
+        reward += Config.LANE_KEEP_REWARD * lane_keeping_score
         
-        reward += Config.SPEED_REWARD * self.ego_vehicle.vx
+        weather_multiplier = Config.WEATHER_FRACTION_MULTIPLIER[self.context.weather]
+        reward += Config.SPEED_REWARD * self.ego_vehicle.vx * weather_multiplier
+        
+        collision_risk = self._calculate_collision_risk()
+        info['collision_risk'] = collision_risk
+        reward -= collision_risk * Config.COLLISION_RISK_WEIGHT
         
         info['collision'] = False
         info['off_road'] = False
-        info['lane_keeping'] = 1 - lane_deviation / (self.lane_width / 2)
+        info['lane_keeping'] = lane_keeping_score
         info['speed'] = self.ego_vehicle.vx
+        info['weather'] = self.context.weather.value
+        info['friction_coeff'] = self.context.friction_coeff
+        info['visibility'] = self.context.visibility_factor
         
         return reward, info
     
@@ -231,16 +414,57 @@ class AutonomousDrivingEnv(gym.Env):
         if self.current_step >= self.max_steps:
             return True
         
-        if self.scenario == 'overtake':
-            if hasattr(self, 'overtake_complete') and self.overtake_complete:
-                return True
+        if self.scenario == 'overtake' and self.overtake_complete:
+            return True
+        
+        if self.scenario == 'intersection' and self.intersection_passed:
+            return True
         
         return False
+    
+    def _parse_scenario_name(self, scenario_name: str) -> Tuple[str, WeatherCondition, RoadCondition]:
+        parts = scenario_name.split('_')
+        
+        base_scenario = parts[0]
+        if len(parts) >= 2 and parts[0] in ['lane', 'overtake', 'obstacle']:
+            base_scenario = parts[0] + '_' + parts[1]
+            weather_str = parts[2] if len(parts) > 2 else 'clear'
+        else:
+            base_scenario = scenario_name
+            weather_str = 'clear'
+        
+        weather_map = {
+            'clear': WeatherCondition.CLEAR,
+            'rainy': WeatherCondition.RAINY,
+            'snowy': WeatherCondition.SNOWY
+        }
+        
+        road_condition = RoadCondition.NORMAL
+        if 'construction' in scenario_name:
+            road_condition = RoadCondition.CONSTRUCTION
+        
+        weather = weather_map.get(weather_str, WeatherCondition.CLEAR)
+        
+        return base_scenario, weather, road_condition
     
     def reset(self) -> np.ndarray:
         self.current_step = 0
         self.lane_change_cooldown = 0
         self.overtake_complete = False
+        self.intersection_passed = False
+        
+        base_scenario, weather, road_condition = self._parse_scenario_name(self.scenario)
+        self.scenario = base_scenario
+        
+        self.context = EnvContext(
+            weather=weather,
+            road_condition=road_condition,
+            friction_coeff=Config.FRICTION_COEFFICIENT[weather],
+            visibility_factor=Config.VISIBILITY_FACTOR[weather],
+            traffic_density=1.0,
+            has_intersection=(base_scenario == 'intersection'),
+            has_construction=(road_condition == RoadCondition.CONSTRUCTION)
+        )
         
         self.ego_vehicle = Vehicle(
             x=0.0,
@@ -251,6 +475,8 @@ class AutonomousDrivingEnv(gym.Env):
         )
         
         self.other_vehicles = []
+        self.traffic_lights = []
+        self.construction_zones = []
         
         if self.scenario == 'lane_keep':
             self._init_lane_keep_scenario()
@@ -258,6 +484,10 @@ class AutonomousDrivingEnv(gym.Env):
             self._init_overtake_scenario()
         elif self.scenario == 'obstacle_avoid':
             self._init_obstacle_avoid_scenario()
+        elif self.scenario == 'intersection':
+            self._init_intersection_scenario()
+        elif self.scenario == 'construction':
+            self._init_construction_scenario()
         else:
             self._init_lane_keep_scenario()
         
@@ -279,7 +509,7 @@ class AutonomousDrivingEnv(gym.Env):
         target_vehicle = Vehicle(
             x=100.0,
             y=self._get_lane_center(1),
-            vx=15.0,
+            vx=12.0,
             vy=0.0,
             lane=1
         )
@@ -317,11 +547,51 @@ class AutonomousDrivingEnv(gym.Env):
             )
             self.other_vehicles.append(vehicle)
     
+    def _init_intersection_scenario(self):
+        traffic_light = TrafficLight(
+            phase=Config.INTERSECTION_GREEN_PHASE,
+            phase_timer=0,
+            position=300.0
+        )
+        self.traffic_lights.append(traffic_light)
+        
+        for i in range(6):
+            lane = np.random.randint(0, self.num_lanes)
+            vehicle = Vehicle(
+                x=50 + i * 70,
+                y=self._get_lane_center(lane),
+                vx=np.random.uniform(12, 20),
+                vy=0.0,
+                lane=lane
+            )
+            self.other_vehicles.append(vehicle)
+    
+    def _init_construction_scenario(self):
+        construction_zone = ConstructionZone(
+            start_x=200.0,
+            end_x=400.0,
+            blocked_lane=1,
+            speed_limit=Config.CONSTRUCTION_SPEED_LIMIT
+        )
+        self.construction_zones.append(construction_zone)
+        
+        for i in range(5):
+            lane = np.random.choice([0, 2])
+            vehicle = Vehicle(
+                x=80 + i * 90,
+                y=self._get_lane_center(lane),
+                vx=np.random.uniform(10, 18),
+                vy=0.0,
+                lane=lane
+            )
+            self.other_vehicles.append(vehicle)
+    
     def step(self, action: int) -> Tuple[np.ndarray, float, bool, Dict]:
         self.current_step += 1
         
         self._execute_action(action)
         self._update_other_vehicles()
+        self._update_traffic_lights()
         
         reward, info = self._calculate_reward()
         done = self._check_done(info)
@@ -334,6 +604,14 @@ class AutonomousDrivingEnv(gym.Env):
                     self.overtake_complete = True
                     reward += Config.OVERTAKE_REWARD
                     info['overtake_complete'] = True
+        
+        if self.scenario == 'intersection':
+            for tl in self.traffic_lights:
+                if self.ego_vehicle.x > tl.position + 5:
+                    self.intersection_passed = True
+                    reward += Config.INTERSECTION_PASS_REWARD
+                    info['intersection_passed'] = True
+                    break
         
         observation = self._get_observation()
         
