@@ -276,6 +276,27 @@ class AutonomousDrivingEnv(gym.Env):
         
         return risk
     
+    def _get_construction_zone_info(self) -> Tuple[Optional[float], Optional[float], str]:
+        if not self.construction_zones:
+            return None, None, 'normal'
+        
+        for zone in self.construction_zones:
+            distance_to_start = zone.start_x - self.ego_vehicle.x
+            distance_to_end = zone.end_x - self.ego_vehicle.x
+            
+            if distance_to_start > 150:
+                return None, None, 'normal'
+            elif distance_to_start > 100:
+                return distance_to_start, zone.speed_limit, 'warning_early'
+            elif distance_to_start > 50:
+                return distance_to_start, zone.speed_limit, 'warning_mid'
+            elif distance_to_start > 0:
+                return distance_to_start, zone.speed_limit, 'warning_urgent'
+            elif distance_to_end > 0:
+                return -distance_to_start, zone.speed_limit, 'in_zone'
+        
+        return None, None, 'normal'
+    
     def _execute_action(self, action: int):
         if self.ego_vehicle is None:
             return
@@ -301,21 +322,44 @@ class AutonomousDrivingEnv(gym.Env):
                 lane_change = -1
                 self.lane_change_cooldown = self.lane_change_delay
         
-        effective_acceleration = acceleration * self.context.friction_coeff
+        distance_to_zone, zone_speed_limit, zone_phase = self._get_construction_zone_info()
+        
+        base_speed_limit = 30.0
+        max_acceleration = 1.0
+        
+        if zone_phase == 'warning_early':
+            speed_ratio = distance_to_zone / 150.0
+            base_speed_limit = zone_speed_limit + (30.0 - zone_speed_limit) * speed_ratio
+            max_acceleration = 0.6
+        elif zone_phase == 'warning_mid':
+            speed_ratio = distance_to_zone / 100.0
+            base_speed_limit = zone_speed_limit + (30.0 - zone_speed_limit) * speed_ratio * 0.7
+            max_acceleration = 0.3
+        elif zone_phase == 'warning_urgent':
+            speed_ratio = distance_to_zone / 50.0
+            base_speed_limit = zone_speed_limit + (30.0 - zone_speed_limit) * speed_ratio * 0.3
+            max_acceleration = 0.1
+            if acceleration > 0:
+                acceleration = 0.0
+        elif zone_phase == 'in_zone':
+            base_speed_limit = zone_speed_limit
+            max_acceleration = 0.2
+        
+        effective_acceleration = acceleration * self.context.friction_coeff * max_acceleration
         
         self.ego_vehicle.vx += effective_acceleration * 2.0
         
-        speed_limit = 30.0
         for zone in self.construction_zones:
             if (self.ego_vehicle.x >= zone.start_x - 20 and 
                 self.ego_vehicle.x <= zone.end_x + 20):
-                speed_limit = min(speed_limit, zone.speed_limit)
+                base_speed_limit = min(base_speed_limit, zone.speed_limit)
         
-        self.ego_vehicle.vx = np.clip(self.ego_vehicle.vx, 0.0, speed_limit)
+        self.ego_vehicle.vx = np.clip(self.ego_vehicle.vx, 0.0, base_speed_limit)
         
         if lane_change != 0:
             new_lane = self.ego_vehicle.lane + lane_change
             lane_blocked = False
+            
             for zone in self.construction_zones:
                 if (self.ego_vehicle.x >= zone.start_x - 50 and 
                     self.ego_vehicle.x <= zone.end_x + 50 and
@@ -336,15 +380,46 @@ class AutonomousDrivingEnv(gym.Env):
     
     def _update_other_vehicles(self):
         dt = 0.1
+        min_safe_distance = Config.CAR_LENGTH * 1.5
+        
         for vehicle in self.other_vehicles:
             weather_multiplier = Config.WEATHER_FRACTION_MULTIPLIER[self.context.weather]
             vehicle.x += vehicle.vx * weather_multiplier * dt
             
             if vehicle.x < self.ego_vehicle.x - 100 or vehicle.x > self.ego_vehicle.x + 300:
-                vehicle.x = self.ego_vehicle.x + 150 + np.random.uniform(0, 150)
-                vehicle.lane = np.random.randint(0, self.num_lanes)
-                vehicle.y = self._get_lane_center(vehicle.lane)
-                vehicle.vx = np.random.uniform(15, 25)
+                max_attempts = 10
+                found_safe_position = False
+                
+                for attempt in range(max_attempts):
+                    new_x = self.ego_vehicle.x + 150 + np.random.uniform(0, 150)
+                    new_lane = np.random.randint(0, self.num_lanes)
+                    
+                    too_close = False
+                    for other_v in self.other_vehicles:
+                        if other_v is vehicle:
+                            continue
+                        if other_v.lane == new_lane:
+                            if abs(new_x - other_v.x) < min_safe_distance:
+                                too_close = True
+                                break
+                    
+                    if self.ego_vehicle.lane == new_lane:
+                        if abs(new_x - self.ego_vehicle.x) < min_safe_distance:
+                            too_close = True
+                    
+                    if not too_close:
+                        vehicle.x = new_x
+                        vehicle.lane = new_lane
+                        vehicle.y = self._get_lane_center(new_lane)
+                        vehicle.vx = np.random.uniform(15, 25)
+                        found_safe_position = True
+                        break
+                
+                if not found_safe_position:
+                    vehicle.x = self.ego_vehicle.x + 200
+                    vehicle.lane = np.random.randint(0, self.num_lanes)
+                    vehicle.y = self._get_lane_center(vehicle.lane)
+                    vehicle.vx = np.random.uniform(15, 25)
     
     def _update_traffic_lights(self):
         for tl in self.traffic_lights:
@@ -451,7 +526,11 @@ class AutonomousDrivingEnv(gym.Env):
         self.current_step = 0
         self.lane_change_cooldown = 0
         self.overtake_complete = False
+        self.overtake_rewarded = False
+        self.overtake_target_passed = False
+        self.original_lane = 1
         self.intersection_passed = False
+        self.intersection_rewarded = False
         
         base_scenario, weather, road_condition = self._parse_scenario_name(self.scenario)
         self.scenario = base_scenario
@@ -473,6 +552,7 @@ class AutonomousDrivingEnv(gym.Env):
             vy=0.0,
             lane=1
         )
+        self.original_lane = 1
         
         self.other_vehicles = []
         self.traffic_lights = []
@@ -597,18 +677,29 @@ class AutonomousDrivingEnv(gym.Env):
         done = self._check_done(info)
         
         if self.scenario == 'overtake':
+            info['overtake_phase'] = 'in_progress'
+            
             for vehicle in self.other_vehicles:
-                if (vehicle.lane == 1 and 
-                    self.ego_vehicle.x > vehicle.x + vehicle.length and
-                    self.ego_vehicle.lane == 1):
-                    self.overtake_complete = True
-                    reward += Config.OVERTAKE_REWARD
-                    info['overtake_complete'] = True
+                if vehicle.lane == self.original_lane:
+                    if self.ego_vehicle.x > vehicle.x + vehicle.length:
+                        self.overtake_target_passed = True
+                        info['overtake_phase'] = 'passed_target'
+                    
+                    if (self.overtake_target_passed and 
+                        self.ego_vehicle.lane == self.original_lane and
+                        not self.overtake_rewarded):
+                        self.overtake_complete = True
+                        self.overtake_rewarded = True
+                        reward += Config.OVERTAKE_REWARD
+                        info['overtake_complete'] = True
+                        info['overtake_phase'] = 'complete'
+                        break
         
         if self.scenario == 'intersection':
             for tl in self.traffic_lights:
-                if self.ego_vehicle.x > tl.position + 5:
+                if self.ego_vehicle.x > tl.position + 5 and not self.intersection_rewarded:
                     self.intersection_passed = True
+                    self.intersection_rewarded = True
                     reward += Config.INTERSECTION_PASS_REWARD
                     info['intersection_passed'] = True
                     break
