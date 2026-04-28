@@ -15,6 +15,8 @@ class Vehicle:
     lane: int
     length: float = Config.CAR_LENGTH
     width: float = Config.CAR_WIDTH
+    half_length: float = Config.CAR_HALF_LENGTH
+    half_width: float = Config.CAR_HALF_WIDTH
 
 
 class AutonomousDrivingEnv(gym.Env):
@@ -61,16 +63,27 @@ class AutonomousDrivingEnv(gym.Env):
         distance_behind = closest_vehicle_behind[0] if closest_vehicle_behind else 100.0
         speed_diff_behind = closest_vehicle_behind[1] if closest_vehicle_behind else 0.0
         
+        norm_vx = self.ego_vehicle.vx / Config.NORMALIZE_SPEED_MAX
+        norm_vy = self.ego_vehicle.vy / Config.NORMALIZE_SPEED_MAX
+        norm_lane_offset = lane_offset / Config.NORMALIZE_LANE_OFFSET_MAX
+        norm_lane = self.ego_vehicle.lane / Config.NORMALIZE_LANE_MAX
+        norm_distance_ahead = distance_ahead / Config.NORMALIZE_DISTANCE_MAX
+        norm_speed_diff_ahead = speed_diff_ahead / Config.NORMALIZE_SPEED_MAX
+        norm_distance_behind = distance_behind / Config.NORMALIZE_DISTANCE_MAX
+        norm_speed_diff_behind = speed_diff_behind / Config.NORMALIZE_SPEED_MAX
+        
         state = np.array([
-            self.ego_vehicle.vx,
-            self.ego_vehicle.vy,
-            lane_offset,
-            self.ego_vehicle.lane,
-            distance_ahead,
-            speed_diff_ahead,
-            distance_behind,
-            speed_diff_behind,
+            norm_vx,
+            norm_vy,
+            norm_lane_offset,
+            norm_lane,
+            norm_distance_ahead,
+            norm_speed_diff_ahead,
+            norm_distance_behind,
+            norm_speed_diff_behind,
         ], dtype=np.float32)
+        
+        state = np.clip(state, -1.0, 1.0)
         
         return state
     
@@ -115,9 +128,9 @@ class AutonomousDrivingEnv(gym.Env):
     
     def _check_collision(self, vehicle1: Vehicle, vehicle2: Vehicle) -> bool:
         longitudinal_overlap = (abs(vehicle1.x - vehicle2.x) < 
-                                (vehicle1.length + vehicle2.length) / 2)
+                                vehicle1.half_length + vehicle2.half_length)
         lateral_overlap = (abs(vehicle1.y - vehicle2.y) < 
-                          (vehicle1.width + vehicle2.width) / 2)
+                          vehicle1.half_width + vehicle2.half_width)
         return longitudinal_overlap and lateral_overlap
     
     def _check_off_road(self) -> bool:
