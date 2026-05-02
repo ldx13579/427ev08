@@ -1,3 +1,21 @@
-from .autonomous_driving_env import AutonomousDrivingEnv
+from .autonomous_driving_env import (
+    AutonomousDrivingEnv,
+    Vehicle,
+    TrafficLight,
+    ConstructionZone,
+    EnvContext,
+    GoalTrackingMetrics,
+    HighLevelGoal
+)
+from .hierarchical_env import HierarchicalAutonomousDrivingEnv
 
-__all__ = ['AutonomousDrivingEnv']
+__all__ = [
+    'AutonomousDrivingEnv',
+    'Vehicle',
+    'TrafficLight',
+    'ConstructionZone',
+    'EnvContext',
+    'GoalTrackingMetrics',
+    'HighLevelGoal',
+    'HierarchicalAutonomousDrivingEnv'
+]

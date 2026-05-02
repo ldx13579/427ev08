@@ -11,7 +11,9 @@ from utils import (
     MetaTrainer, 
     MetaComparator,
     HierarchicalTrainer,
-    HierarchicalComparator
+    HierarchicalComparator,
+    ImprovedHierarchicalTrainer,
+    ImprovedHierarchicalComparator
 )
 
 
@@ -264,6 +266,114 @@ def run_hierarchical_comparison(comparison_type: str = 'all'):
     return comparator.comparison_results, report
 
 
+def train_improved_hierarchical(scenario: str = 'lane_keep',
+                                  use_attention: bool = True,
+                                  use_risk_sensitive: bool = True,
+                                  use_maml: bool = True,
+                                  num_episodes: int = Config.TRAIN_EPISODES):
+    
+    print(f"\n{'='*70}")
+    print(f"IMPROVED HIERARCHICAL META-REINFORCEMENT LEARNING")
+    print(f"{'='*70}\n")
+    print(f"Key Features:")
+    print(f"  - Dynamic Decision Interval (based on speed)")
+    print(f"  - Continuous Control (DDPG/TD3)")
+    print(f"  - MAML-style Inner/Outer Loop Training: {use_maml}")
+    print(f"  - Attention Regularization: {use_attention}")
+    print(f"  - High-Level Advantage-Based Reward: {use_risk_sensitive}")
+    print(f"\nConfiguration:")
+    print(f"  Scenario: {scenario}")
+    print(f"  Training Episodes: {num_episodes}")
+    print(f"  Target Distance per Decision: {Config.TARGET_DECISION_DISTANCE}m")
+    print(f"  Device: {Config.DEVICE}")
+    print("-" * 70)
+    
+    trainer = ImprovedHierarchicalTrainer(
+        scenario=scenario,
+        use_attention=use_attention,
+        use_risk_sensitive=use_risk_sensitive,
+        use_maml=use_maml
+    )
+    
+    results = trainer.train(
+        num_episodes=num_episodes,
+        eval_interval=50,
+        save_interval=100
+    )
+    
+    print("\nImproved Hierarchical Training completed!")
+    
+    return results, trainer
+
+
+def run_maml_meta_training(num_meta_iterations: int = 100,
+                            train_scenarios: list = None):
+    
+    print(f"\n{'='*70}")
+    print(f"MAML META-TRAINING with DYNAMIC DECISION INTERVAL")
+    print(f"{'='*70}\n")
+    
+    if train_scenarios is None:
+        train_scenarios = Config.META_TRAIN_SCENARIOS
+    
+    print(f"Training Scenarios: {train_scenarios}")
+    print(f"Meta-Iterations: {num_meta_iterations}")
+    print(f"Inner Loop Steps: {Config.HIERARCHICAL_INNER_LOOP_STEPS}")
+    print(f"Meta Batch Size: {Config.MAML_META_BATCH_SIZE}")
+    print(f"Device: {Config.DEVICE}")
+    print("-" * 70)
+    
+    trainer = ImprovedHierarchicalTrainer(
+        scenario=train_scenarios[0],
+        use_attention=True,
+        use_risk_sensitive=True,
+        use_maml=True
+    )
+    
+    results = trainer.run_maml_meta_training(
+        num_meta_iterations=num_meta_iterations,
+        meta_batch_size=Config.MAML_META_BATCH_SIZE,
+        train_scenarios=train_scenarios
+    )
+    
+    print("\nMAML Meta-Training completed!")
+    
+    return results, trainer
+
+
+def run_improved_comparison(comparison_type: str = 'all'):
+    
+    print(f"\n{'='*70}")
+    print(f"IMPROVED HIERARCHICAL RL COMPARISON")
+    print(f"{'='*70}\n")
+    
+    comparator = ImprovedHierarchicalComparator()
+    
+    if comparison_type == 'all' or comparison_type == 'dynamic_vs_fixed':
+        print("\n--- Comparison 1: Dynamic vs Fixed Decision Interval ---\n")
+        comparator.compare_dynamic_vs_fixed_interval(
+            num_episodes=100
+        )
+    
+    if comparison_type == 'all' or comparison_type == 'attention_reg':
+        print("\n--- Comparison 2: Attention Regularization Effect ---\n")
+        comparator.compare_attention_regularization(
+            num_episodes=100
+        )
+    
+    if comparison_type == 'all' or comparison_type == 'maml_vs_no_maml':
+        print("\n--- Comparison 3: MAML vs Standard Training ---\n")
+        comparator.compare_maml_vs_no_maml(
+            num_meta_iterations=50
+        )
+    
+    print("\n--- Generating Improved Hierarchical Comparison Report ---\n")
+    report = comparator.save_results()
+    print(report)
+    
+    return comparator.comparison_results, report
+
+
 def demonstrate_attention_interpreter(scenario: str = 'intersection_clear',
                                         num_demonstrations: int = 3):
     
@@ -341,7 +451,8 @@ def main():
         '--mode',
         type=str,
         choices=['train', 'compare', 'meta_train', 'fast_adapt', 'comprehensive',
-                 'hierarchical_train', 'hierarchical_compare', 'attention_demo'],
+                 'hierarchical_train', 'hierarchical_compare', 'attention_demo',
+                 'improved_train', 'maml_meta_train', 'improved_compare'],
         default='train',
         help='''Operation mode:
         - train: Train a single DQN model
@@ -352,6 +463,9 @@ def main():
         - hierarchical_train: Train hierarchical meta-RL system
         - hierarchical_compare: Compare hierarchical vs standard
         - attention_demo: Demonstrate attention interpreter
+        - improved_train: Train with dynamic interval + attention reg + MAML
+        - maml_meta_train: Run MAML meta-training with dynamic interval
+        - improved_compare: Compare improved features
         '''
     )
     
@@ -360,7 +474,8 @@ def main():
         type=str,
         choices=['lane_keep', 'overtake', 'obstacle_avoid', 
                  'intersection', 'lane_keep_snowy', 'lane_keep_rainy',
-                 'intersection_clear', 'intersection_rainy', 'construction_rainy'],
+                 'intersection_clear', 'intersection_rainy', 'construction_rainy',
+                 'lane_keep_clear'],
         default='lane_keep',
         help='Driving scenario to train/evaluate'
     )
@@ -412,7 +527,7 @@ def main():
         '--use_attention',
         action='store_true',
         default=True,
-        help='Use attention interpreter'
+        help='Use attention interpreter with regularization'
     )
     
     parser.add_argument(
@@ -423,11 +538,26 @@ def main():
     )
     
     parser.add_argument(
+        '--use_maml',
+        action='store_true',
+        default=True,
+        help='Use MAML-style inner/outer loop training'
+    )
+    
+    parser.add_argument(
+        '--no_maml',
+        action='store_false',
+        dest='use_maml',
+        help='Do NOT use MAML training'
+    )
+    
+    parser.add_argument(
         '--comparison_type',
         type=str,
         choices=['all', 'standard_vs_meta', 'risk_vs_no_risk', 
                  'adaptation_speed', 'intersection',
-                 'hierarchical_vs_standard', 'attention_effect', 'fast_adaptation'],
+                 'hierarchical_vs_standard', 'attention_effect', 'fast_adaptation',
+                 'dynamic_vs_fixed', 'attention_reg', 'maml_vs_no_maml'],
         default='all',
         help='Type of comparison to run'
     )
@@ -436,18 +566,34 @@ def main():
         '--high_level_interval',
         type=int,
         default=Config.HIGH_LEVEL_DECISION_INTERVAL,
-        help='High-level decision interval in steps'
+        help='High-level decision interval in steps (for non-dynamic mode)'
+    )
+    
+    parser.add_argument(
+        '--target_distance',
+        type=float,
+        default=Config.TARGET_DECISION_DISTANCE,
+        help='Target distance per high-level decision (meters)'
     )
     
     args = parser.parse_args()
     
-    print(f"\n{'='*60}")
+    Config.TARGET_DECISION_DISTANCE = args.target_distance
+    
+    print(f"\n{'='*70}")
     print(f"HIERARCHICAL META-REINFORCEMENT LEARNING")
     print(f"for Autonomous Driving Decision Control")
-    print(f"{'='*60}")
+    print(f"{'='*70}")
     print(f"Mode: {args.mode}")
     print(f"Device: {Config.DEVICE}")
-    print(f"{'='*60}\n")
+    
+    if 'improved' in args.mode or 'maml' in args.mode:
+        print(f"Dynamic Decision Interval: Enabled")
+        print(f"Target Distance per Decision: {Config.TARGET_DECISION_DISTANCE}m")
+        print(f"Attention Regularization: {'Enabled' if args.use_attention else 'Disabled'}")
+        print(f"MAML Training: {'Enabled' if args.use_maml else 'Disabled'}")
+    
+    print(f"{'='*70}\n")
     
     if args.mode == 'train':
         print(f"\nTraining with {args.replay_type.upper()} experience replay...")
@@ -522,6 +668,41 @@ def main():
         print(f"\nHierarchical Comparison: {args.comparison_type}")
         
         results, report = run_hierarchical_comparison(
+            comparison_type=args.comparison_type
+        )
+    
+    elif args.mode == 'improved_train':
+        print(f"\nImproved Hierarchical Meta-RL Training (Dynamic Interval + Attention Reg + MAML):")
+        print(f"  Scenario: {args.scenario}")
+        print(f"  Use Attention Regularization: {args.use_attention}")
+        print(f"  Use Risk-Sensitive: {args.use_risk_sensitive}")
+        print(f"  Use MAML Training: {args.use_maml}")
+        print(f"  Target Distance per Decision: {Config.TARGET_DECISION_DISTANCE}m")
+        print(f"  Episodes: {args.episodes}")
+        
+        results, trainer = train_improved_hierarchical(
+            scenario=args.scenario,
+            use_attention=args.use_attention,
+            use_risk_sensitive=args.use_risk_sensitive,
+            use_maml=args.use_maml,
+            num_episodes=args.episodes
+        )
+    
+    elif args.mode == 'maml_meta_train':
+        print(f"\nMAML Meta-Training with Dynamic Decision Interval:")
+        print(f"  Meta-Iterations: {args.meta_iterations}")
+        print(f"  Use Attention Regularization: {args.use_attention}")
+        print(f"  Use Risk-Sensitive: {args.use_risk_sensitive}")
+        print(f"  Target Distance per Decision: {Config.TARGET_DECISION_DISTANCE}m")
+        
+        results, trainer = run_maml_meta_training(
+            num_meta_iterations=args.meta_iterations
+        )
+    
+    elif args.mode == 'improved_compare':
+        print(f"\nImproved Hierarchical Comparison: {args.comparison_type}")
+        
+        results, report = run_improved_comparison(
             comparison_type=args.comparison_type
         )
     

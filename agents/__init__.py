@@ -1,28 +1,50 @@
-from .dqn_agent import DQNAgent, ReplayType
+from .dqn_agent import (
+    DQNAgent,
+    ReplayBuffer,
+    PrioritizedReplayBuffer
+)
 from .meta_controller import (
     MetaController,
     FastAdapter,
     TaskSampler,
-    Task,
-    TaskType
+    AdaptationInfo,
+    MetaTrainingInfo
 )
 from .hierarchical_controller import (
     HierarchicalMetaController,
-    HierarchicalReplayBuffer,
+    HighLevelPolicyNetwork,
+    LowLevelActor,
+    LowLevelCritic,
     HighLevelGoal,
-    HighLevelPolicyNetwork
+    HierarchicalTrainingInfo
 )
+from .improved_hierarchical_controller import (
+    ImprovedHierarchicalController,
+    ImprovedHighLevelPolicy,
+    ImprovedLowLevelActor,
+    ImprovedLowLevelCritic,
+    HierarchicalTrainingInfo
+)
+from .utils import HierarchicalReplayBuffer
 
 __all__ = [
     'DQNAgent',
-    'ReplayType',
+    'ReplayBuffer',
+    'PrioritizedReplayBuffer',
     'MetaController',
     'FastAdapter',
     'TaskSampler',
-    'Task',
-    'TaskType',
+    'AdaptationInfo',
+    'MetaTrainingInfo',
     'HierarchicalMetaController',
-    'HierarchicalReplayBuffer',
+    'HighLevelPolicyNetwork',
+    'LowLevelActor',
+    'LowLevelCritic',
     'HighLevelGoal',
-    'HighLevelPolicyNetwork'
+    'HierarchicalTrainingInfo',
+    'ImprovedHierarchicalController',
+    'ImprovedHighLevelPolicy',
+    'ImprovedLowLevelActor',
+    'ImprovedLowLevelCritic',
+    'HierarchicalReplayBuffer'
 ]
