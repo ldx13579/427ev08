@@ -5,7 +5,14 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from config import Config
 from agents import ReplayType
-from utils import Trainer, Comparator, MetaTrainer, MetaComparator, ComparisonType
+from utils import (
+    Trainer, 
+    Comparator, 
+    MetaTrainer, 
+    MetaComparator,
+    HierarchicalTrainer,
+    HierarchicalComparator
+)
 
 
 def train_single(scenario: str, replay_type: str, 
@@ -123,7 +130,7 @@ def run_meta_training(num_iterations: int = 100, use_risk_sensitive: bool = True
     return results, meta_trainer
 
 
-def run_fast_adaptation(meta_trainer: MetaTrainer = None,
+def run_fast_adaptation(meta_trainer = None,
                          scenario: str = 'lane_keep_snowy',
                          adaptation_episodes: int = 3,
                          eval_episodes: int = 10):
@@ -189,15 +196,152 @@ def run_comprehensive_comparison(comparison_type: str = 'all',
     return comparator.comparison_results, report
 
 
+def train_hierarchical(scenario: str = 'lane_keep',
+                        use_attention: bool = True,
+                        use_risk_sensitive: bool = True,
+                        num_episodes: int = Config.TRAIN_EPISODES):
+    
+    print(f"\n{'='*60}")
+    print(f"HIERARCHICAL META-REINFORCEMENT LEARNING TRAINING")
+    print(f"{'='*60}\n")
+    print(f"Scenario: {scenario}")
+    print(f"Use Attention Interpreter: {use_attention}")
+    print(f"Use Risk-Sensitive Value Function: {use_risk_sensitive}")
+    print(f"Training Episodes: {num_episodes}")
+    print(f"High-level Decision Interval: {Config.HIGH_LEVEL_DECISION_INTERVAL} steps (~5 seconds)")
+    print(f"Device: {Config.DEVICE}")
+    print("-" * 60)
+    
+    trainer = HierarchicalTrainer(
+        scenario=scenario,
+        use_attention=use_attention,
+        use_risk_sensitive=use_risk_sensitive
+    )
+    
+    results = trainer.train(
+        num_episodes=num_episodes,
+        eval_interval=50,
+        save_interval=100
+    )
+    
+    print("\nTraining completed!")
+    
+    return results, trainer
+
+
+def run_hierarchical_comparison(comparison_type: str = 'all'):
+    
+    print(f"\n{'='*60}")
+    print(f"HIERARCHICAL RL COMPARISON: {comparison_type.upper()}")
+    print(f"{'='*60}\n")
+    
+    comparator = HierarchicalComparator()
+    
+    if comparison_type == 'all' or comparison_type == 'hierarchical_vs_standard':
+        print("\n--- Comparison 1: Hierarchical Meta-RL vs Standard DQN ---\n")
+        comparator.compare_hierarchical_vs_standard(
+            num_train_episodes=100,
+            num_eval_episodes=10
+        )
+    
+    if comparison_type == 'all' or comparison_type == 'attention_effect':
+        print("\n--- Comparison 2: Attention Interpreter Effect ---\n")
+        comparator.compare_attention_effect(
+            num_train_episodes=100
+        )
+    
+    if comparison_type == 'all' or comparison_type == 'fast_adaptation':
+        print("\n--- Comparison 3: Fast Adaptation Performance ---\n")
+        comparator.compare_fast_adaptation(
+            meta_train_episodes=200,
+            adaptation_episodes_list=[0, 1, 3, 5, 10]
+        )
+    
+    print("\n--- Generating Hierarchical Comparison Report ---\n")
+    report = comparator.save_results()
+    print(report)
+    
+    return comparator.comparison_results, report
+
+
+def demonstrate_attention_interpreter(scenario: str = 'intersection_clear',
+                                        num_demonstrations: int = 3):
+    
+    print(f"\n{'='*60}")
+    print(f"ATTENTION INTERPRETER DEMONSTRATION")
+    print(f"{'='*60}\n")
+    print(f"Scenario: {scenario}")
+    print(f"Number of demonstrations: {num_demonstrations}")
+    print("-" * 60)
+    
+    trainer = HierarchicalTrainer(
+        scenario=scenario,
+        use_attention=True,
+        use_risk_sensitive=True
+    )
+    
+    print("\nCollecting attention visualizations...\n")
+    
+    os.makedirs(Config.VISUALIZATION_DIR, exist_ok=True)
+    
+    for demo in range(num_demonstrations):
+        print(f"\n--- Demonstration {demo + 1} ---\n")
+        
+        result = trainer.train_episode(max_steps=100, eval_mode=True)
+        
+        if result['attention_outputs']:
+            for i, att_output in enumerate(result['attention_outputs'][:3]):
+                print(f"\n  Step {att_output['step']}:")
+                print(f"  {'-'*50}")
+                print(att_output['interpretation'])
+                print()
+                
+                viz_path = os.path.join(
+                    Config.VISUALIZATION_DIR,
+                    f"attention_demo{demo+1}_step{att_output['step']}.json"
+                )
+                
+                if trainer.env.ego_vehicle is not None:
+                    ego_pos = (trainer.env.ego_vehicle.x, trainer.env.ego_vehicle.y)
+                    other_vehicles = trainer.env.other_vehicles
+                    
+                    if trainer.controller.decision_interpreter is not None:
+                        from models import AttentionOutput
+                        att_obj = AttentionOutput(
+                            attention_weights=np.array(att_output['attention_weights']),
+                            heatmap=np.array([]),
+                            key_objects=att_output['key_objects'],
+                            interpretation=att_output['interpretation']
+                        )
+                        
+                        viz_data = trainer.controller.decision_interpreter.generate_visualization_data(
+                            attention_output=att_obj,
+                            ego_position=ego_pos,
+                            other_vehicles=other_vehicles,
+                            save_path=viz_path
+                        )
+                        
+                        print(f"  Visualization saved to: {viz_path}")
+        
+        print(f"\n  Episode Reward: {result['episode_reward']:.2f}")
+        print(f"  Episode Length: {result['episode_length']}")
+    
+    print(f"\n{'='*60}")
+    print("Attention Interpreter Demonstration Completed!")
+    print(f"Visualizations saved to: {Config.VISUALIZATION_DIR}")
+    print(f"{'='*60}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description='DQN + Meta-Learning for Autonomous Driving Decision Control'
+        description='DQN + Hierarchical Meta-RL for Autonomous Driving Decision Control'
     )
     
     parser.add_argument(
         '--mode',
         type=str,
-        choices=['train', 'compare', 'meta_train', 'fast_adapt', 'comprehensive'],
+        choices=['train', 'compare', 'meta_train', 'fast_adapt', 'comprehensive',
+                 'hierarchical_train', 'hierarchical_compare', 'attention_demo'],
         default='train',
         help='''Operation mode:
         - train: Train a single DQN model
@@ -205,6 +349,9 @@ def main():
         - meta_train: Train meta-controller with MAML
         - fast_adapt: Fast adaptation to new scenario
         - comprehensive: Run all comparisons
+        - hierarchical_train: Train hierarchical meta-RL system
+        - hierarchical_compare: Compare hierarchical vs standard
+        - attention_demo: Demonstrate attention interpreter
         '''
     )
     
@@ -213,7 +360,7 @@ def main():
         type=str,
         choices=['lane_keep', 'overtake', 'obstacle_avoid', 
                  'intersection', 'lane_keep_snowy', 'lane_keep_rainy',
-                 'intersection_clear', 'intersection_rainy'],
+                 'intersection_clear', 'intersection_rainy', 'construction_rainy'],
         default='lane_keep',
         help='Driving scenario to train/evaluate'
     )
@@ -262,18 +409,41 @@ def main():
     )
     
     parser.add_argument(
+        '--use_attention',
+        action='store_true',
+        default=True,
+        help='Use attention interpreter'
+    )
+    
+    parser.add_argument(
+        '--no_attention',
+        action='store_false',
+        dest='use_attention',
+        help='Do NOT use attention interpreter'
+    )
+    
+    parser.add_argument(
         '--comparison_type',
         type=str,
         choices=['all', 'standard_vs_meta', 'risk_vs_no_risk', 
-                 'adaptation_speed', 'intersection'],
+                 'adaptation_speed', 'intersection',
+                 'hierarchical_vs_standard', 'attention_effect', 'fast_adaptation'],
         default='all',
         help='Type of comparison to run'
+    )
+    
+    parser.add_argument(
+        '--high_level_interval',
+        type=int,
+        default=Config.HIGH_LEVEL_DECISION_INTERVAL,
+        help='High-level decision interval in steps'
     )
     
     args = parser.parse_args()
     
     print(f"\n{'='*60}")
-    print(f"DQN + Meta-Learning for Autonomous Driving Decision Control")
+    print(f"HIERARCHICAL META-REINFORCEMENT LEARNING")
+    print(f"for Autonomous Driving Decision Control")
     print(f"{'='*60}")
     print(f"Mode: {args.mode}")
     print(f"Device: {Config.DEVICE}")
@@ -332,6 +502,37 @@ def main():
         )
         
         print("\nComprehensive comparison completed!")
+    
+    elif args.mode == 'hierarchical_train':
+        print(f"\nHierarchical Meta-RL Training:")
+        print(f"  Scenario: {args.scenario}")
+        print(f"  Use Attention: {args.use_attention}")
+        print(f"  Use Risk-Sensitive: {args.use_risk_sensitive}")
+        print(f"  High-level Interval: {args.high_level_interval} steps")
+        print(f"  Episodes: {args.episodes}")
+        
+        results, trainer = train_hierarchical(
+            scenario=args.scenario,
+            use_attention=args.use_attention,
+            use_risk_sensitive=args.use_risk_sensitive,
+            num_episodes=args.episodes
+        )
+    
+    elif args.mode == 'hierarchical_compare':
+        print(f"\nHierarchical Comparison: {args.comparison_type}")
+        
+        results, report = run_hierarchical_comparison(
+            comparison_type=args.comparison_type
+        )
+    
+    elif args.mode == 'attention_demo':
+        print(f"\nAttention Interpreter Demonstration:")
+        print(f"  Scenario: {args.scenario}")
+        
+        demonstrate_attention_interpreter(
+            scenario=args.scenario,
+            num_demonstrations=3
+        )
 
 
 if __name__ == '__main__':

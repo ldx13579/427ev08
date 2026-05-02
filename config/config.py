@@ -13,6 +13,14 @@ class RoadCondition(Enum):
     CONSTRUCTION = "construction"
 
 
+class HighLevelAction(Enum):
+    LANE_KEEP = "lane_keep"
+    CHANGE_LEFT = "change_left"
+    CHANGE_RIGHT = "change_right"
+    PREPARE_OVERTAKE = "prepare_overtake"
+    OVERTAKE = "overtake"
+
+
 class Config:
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
@@ -21,7 +29,17 @@ class Config:
     BASE_STATE_DIM = 8
     ENV_CONTEXT_DIM = 6
     STATE_DIM = BASE_STATE_DIM + ENV_CONTEXT_DIM
-    ACTION_DIM = 5
+    
+    DISCRETE_ACTION_DIM = 5
+    CONTINUOUS_ACTION_DIM = 2
+    
+    HIGH_LEVEL_STATE_DIM = STATE_DIM
+    HIGH_LEVEL_ACTION_DIM = 5
+    
+    LOW_LEVEL_STATE_DIM = STATE_DIM + 3
+    LOW_LEVEL_ACTION_DIM = 2
+    
+    ACTION_DIM = DISCRETE_ACTION_DIM
     
     TRAIN_EPISODES = 500
     EVAL_EPISODES = 50
@@ -57,6 +75,9 @@ class Config:
     NORMALIZE_FRICTION_MAX = 1.0
     NORMALIZE_VISIBILITY_MAX = 1.0
     
+    STEERING_MAX = 0.5
+    ACCELERATION_MAX = 2.0
+    
     WEATHER_FRACTION_MULTIPLIER = {
         WeatherCondition.CLEAR: 1.0,
         WeatherCondition.RAINY: 0.7,
@@ -85,6 +106,8 @@ class Config:
     OVERTAKE_REWARD = 10.0
     INTERSECTION_PASS_REWARD = 20.0
     TRAFFIC_LIGHT_VIOLATION_PENALTY = -30.0
+    GOAL_TRACKING_REWARD = 2.0
+    SMOOTH_CONTROL_PENALTY = -0.1
     
     RISK_SENSITIVE_COEFFICIENT = 0.5
     RISK_THRESHOLD = 0.1
@@ -116,6 +139,26 @@ class Config:
     INTERSECTION_YELLOW_PHASE = 1
     INTERSECTION_RED_PHASE = 2
     
+    HIGH_LEVEL_DECISION_INTERVAL = 50
+    HIGH_LEVEL_STEPS_PER_DECISION = 50
+    
+    DDPG_ACTOR_LR = 1e-4
+    DDPG_CRITIC_LR = 1e-3
+    DDPG_TAU = 0.001
+    DDPG_GAMMA = 0.99
+    DDPG_BUFFER_SIZE = 100000
+    DDPG_BATCH_SIZE = 128
+    DDPG_UPDATE_EVERY = 1
+    DDPG_POLICY_DELAY = 2
+    DDPG_TARGET_NOISE = 0.2
+    DDPG_NOISE_CLIP = 0.5
+    DDPG_EXPLORATION_NOISE = 0.1
+    
+    ATTENTION_NUM_HEADS = 4
+    ATTENTION_HIDDEN_DIM = 64
+    ATTENTION_VISUALIZATION_DIM = 128
+    
     SAVE_DIR = "./checkpoints"
     LOG_DIR = "./logs"
     RESULTS_DIR = "./results"
+    VISUALIZATION_DIR = "./visualizations"

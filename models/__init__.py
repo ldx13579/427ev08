@@ -5,6 +5,19 @@ from .risk_sensitive import (
     RiskBuffer, 
     RiskMetrics
 )
+from .ddpg import (
+    ActorNetwork,
+    CriticNetwork,
+    GoalEmbeddingNetwork,
+    DDPGReplayBuffer,
+    TD3Agent,
+    DDPGHyperparameters
+)
+from .attention_interpreter import (
+    MultiHeadAttentionInterpreter,
+    DecisionInterpreter,
+    AttentionOutput
+)
 
 __all__ = [
     'DQN', 
@@ -14,5 +27,14 @@ __all__ = [
     'RiskSensitiveValueFunction',
     'RiskAwareDQN',
     'RiskBuffer',
-    'RiskMetrics'
+    'RiskMetrics',
+    'ActorNetwork',
+    'CriticNetwork',
+    'GoalEmbeddingNetwork',
+    'DDPGReplayBuffer',
+    'TD3Agent',
+    'DDPGHyperparameters',
+    'MultiHeadAttentionInterpreter',
+    'DecisionInterpreter',
+    'AttentionOutput'
 ]

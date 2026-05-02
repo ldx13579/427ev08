@@ -6,6 +6,12 @@ from .meta_controller import (
     Task,
     TaskType
 )
+from .hierarchical_controller import (
+    HierarchicalMetaController,
+    HierarchicalReplayBuffer,
+    HighLevelGoal,
+    HighLevelPolicyNetwork
+)
 
 __all__ = [
     'DQNAgent',
@@ -14,5 +20,9 @@ __all__ = [
     'FastAdapter',
     'TaskSampler',
     'Task',
-    'TaskType'
+    'TaskType',
+    'HierarchicalMetaController',
+    'HierarchicalReplayBuffer',
+    'HighLevelGoal',
+    'HighLevelPolicyNetwork'
 ]
